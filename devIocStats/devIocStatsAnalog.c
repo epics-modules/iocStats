@@ -171,8 +171,7 @@ typedef struct validGetParms validGetParms;
 struct scanInfo {
   IOSCANPVT ioscan;
   epicsTimerId wd;
-  volatile int total; /* total users connected */
-  volatile int on;    /* watch dog on? */
+  int total;         /* total users connected */
   double rate_sec;    /* seconds */
 };
 typedef struct scanInfo scanInfo;
@@ -417,8 +416,10 @@ static void scan_time(int type) {
     break;
   }
   scanIoRequest(scan[type].ioscan);
-  if (scan[type].on)
+  epicsMutexLock(scan_mutex);
+  if (scan[type].total > 0)
     epicsTimerStartDelay(scan[type].wd, scan[type].rate_sec);
+  epicsMutexUnlock(scan_mutex);
 }
 
 /* -------------------------------------------------------------------- */
@@ -443,7 +444,6 @@ static long ai_init(int pass) {
     scanIoInit(&scan[i].ioscan);
     scan[i].wd = wdogCreate(scan_time, i);
     scan[i].total = 0;
-    scan[i].on = 0;
     scan[i].rate_sec = parmTypes[i].scan_rate;
   }
 
@@ -583,18 +583,14 @@ static long ai_ioint_info(int cmd, aiRecord *pr, IOSCANPVT *iopvt) {
   if (!pvt)
     return S_dev_badInpType;
 
-  if (cmd == 0) /* added */
-  {
-    if (scan[pvt->type].total++ == 0) {
-      /* start a watchdog */
+  epicsMutexLock(scan_mutex);
+  if (cmd == 0) {
+    if (scan[pvt->type].total++ == 0)
       epicsTimerStartDelay(scan[pvt->type].wd, scan[pvt->type].rate_sec);
-      scan[pvt->type].on = 1;
-    }
-  } else /* deleted */
-  {
-    if (--scan[pvt->type].total == 0)
-      scan[pvt->type].on = 0; /* stop the watchdog */
+  } else {
+    --scan[pvt->type].total;
   }
+  epicsMutexUnlock(scan_mutex);
 
   *iopvt = scan[pvt->type].ioscan;
   return 0;
@@ -609,10 +605,12 @@ static long ao_write(aoRecord *pr) {
 
   type = pvt->type;
 
+  epicsMutexLock(scan_mutex);
   if (pr->val > 0.0)
     scan[type].rate_sec = pr->val;
   else
     pr->val = scan[type].rate_sec;
+  epicsMutexUnlock(scan_mutex);
   pr->udf = 0;
   return 0;
 }
