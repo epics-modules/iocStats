@@ -48,6 +48,55 @@
 
 #include <devIocStats.h>
 
+static double prev_total = 0;
+static double prev_idle = 0;
+
+#if __RTEMS_MAJOR__ >= 6
+
+#include <rtems/score/thread.h>
+
+/*
+ * Walk all threads via rtems_task_iterate() and sum CPU time.
+ * Identify the IDLE thread by name to get idle time.
+ * Timestamp_Control is SBT (seconds in upper 32 bits).
+ */
+
+struct cpu_ticks_ctx {
+  double total;
+  double idle;
+};
+
+static double sbt_to_secs(Timestamp_Control ts) {
+  return (double)ts / (double)(1LL << 32);
+}
+
+static bool cpu_ticks_visitor(rtems_tcb *tcb, void *arg) {
+  struct cpu_ticks_ctx *ctx = arg;
+  char name[13];
+  double used = sbt_to_secs(tcb->cpu_time_used);
+
+  ctx->total += used;
+  if (rtems_object_get_name(tcb->Object.id, sizeof(name), name) &&
+      name[0] == 'I' && name[1] == 'D' && name[2] == 'L' &&
+      name[3] == 'E') {
+    ctx->idle += used;
+  }
+  return false;
+}
+
+static void cpu_ticks(double *total, double *idle) {
+  struct cpu_ticks_ctx ctx = {0.0, 0.0};
+  rtems_task_iterate(cpu_ticks_visitor, &ctx);
+  *total = ctx.total;
+  *idle = ctx.idle;
+}
+
+#else /* RTEMS 6 or later */
+
+/*
+ * Direct access to the Object information table
+ */
+
 #if (__RTEMS_MAJOR__ > 4) || (__RTEMS_MAJOR__ == 4 && __RTEMS_MINOR__ > 7)
 typedef char objName[13];
 #define RTEMS_OBJ_GET_NAME(tc, name)                                           \
@@ -78,9 +127,6 @@ typedef char *objName;
  * The cpu usage is done the same way as in cpukit/libmisc/cpuuse
  * from the RTEMS source.
  */
-
-static double prev_total = 0;
-static double prev_idle = 0;
 
 static void cpu_ticks(double *total, double *idle) {
   Objects_Information *obj;
@@ -115,6 +161,8 @@ static void cpu_ticks(double *total, double *idle) {
     }
   }
 }
+
+#endif /* RTEMS 6 or later */
 
 int devIocStatsInitCpuUsage(void) {
   cpu_ticks(&prev_total, &prev_idle);
